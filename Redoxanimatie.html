@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Redox Simulatie: Zn + Cu2+</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0f172a;
+            color: #f8fafc;
+            font-family: 'Arial', sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #header {
+            margin: 20px 0;
+            text-align: center;
+        }
+        h1 { margin: 0 0 10px 0; font-size: 28px; color: #f8fafc; }
+        p { margin: 0; color: #94a3b8; font-size: 16px; }
+        
+        #controls {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+            background: rgba(255,255,255,0.05);
+            padding: 15px 30px;
+            border-radius: 12px;
+            align-items: center;
+        }
+        
+        button {
+            background-color: #f59e0b;
+            color: #000;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:hover { background-color: #d97706; }
+        button:disabled { background-color: #475569; cursor: not-allowed; }
+        
+        .toggle-container {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        input[type="checkbox"] {
+            width: 20px;
+            height: 20px;
+            cursor: pointer;
+        }
+        
+        canvas {
+            background-color: #1e293b;
+            border-radius: 12px;
+            border: 2px solid #334155;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+        
+        #status {
+            margin-top: 15px;
+            font-size: 18px;
+            color: #10b981;
+            font-weight: bold;
+            height: 24px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="header">
+        <h1>Microscopisch Model: Elektronoverdracht</h1>
+        <p>Zn(s) + Cu²⁺(aq) + SO₄²⁻(aq) → Zn²⁺(aq) + Cu(s) + SO₄²⁻(aq)</p>
+    </div>
+
+    <div id="controls">
+        <label class="toggle-container">
+            <input type="checkbox" id="spectatorToggle" checked>
+            Toon Sulfaat-ionen (SO₄²⁻)
+        </label>
+        <button id="reactBtn">Start Elektronenoverdracht</button>
+    </div>
+
+    <canvas id="simCanvas" width="900" height="500"></canvas>
+    
+    <div id="status">Wachten op actie...</div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    const reactBtn = document.getElementById('reactBtn');
+    const toggle = document.getElementById('spectatorToggle');
+    const statusTxt = document.getElementById('status');
+
+    // Kleuren
+    const C_ZN_SOLID = '#94a3b8'; // Grijs metaal
+    const C_CU_ION = '#3b82f6';   // Blauw
+    const C_CU_SOLID = '#b45309'; // Rood/bruin metaal
+    const C_ZN_ION = '#e2e8f0';   // Lichtgrijs/transparant
+    const C_SO4 = '#facc15';      // Geel voor sulfaat
+    const C_ELECTRON = '#ef4444'; // Rood voor elektron
+
+    let particles = [];
+    let zincLattice = [];
+    let isReacting = false;
+    let showSpectators = true;
+
+    // Zink rooster opbouwen (linkerkant)
+    function initZinc() {
+        zincLattice = [];
+        for(let col = 0; col < 4; col++) {
+            for(let row = 0; row < 12; row++) {
+                zincLattice.push({
+                    x: 50 + col * 40,
+                    y: 40 + row * 38,
+                    type: 'Zn_solid',
+                    active: col === 3 // Alleen de rechterkant kan reageren
+                });
+            }
+        }
+    }
+
+    // Ionen in oplossing genereren
+    function initIons() {
+        particles = [];
+        // 8 Koper ionen
+        for(let i=0; i<8; i++) {
+            particles.push(createIon('Cu_ion', C_CU_ION, 'Cu²⁺'));
+        }
+        // 8 Sulfaat ionen
+        for(let i=0; i<8; i++) {
+            particles.push(createIon('SO4_ion', C_SO4, 'SO₄²⁻'));
+        }
+    }
+
+    function createIon(type, color, label) {
+        return {
+            x: 300 + Math.random() * 550,
+            y: 50 + Math.random() * 400,
+            vx: (Math.random() - 0.5) * 2,
+            vy: (Math.random() - 0.5) * 2,
+            type: type,
+            color: color,
+            label: label,
+            radius: 18,
+            target: null, // Voor de reactie-animatie
+            state: 'free'
+        };
+    }
+
+    // Teken een cirkel met tekst
+    function drawCircle(x, y, r, color, text, opacity = 1) {
+        ctx.globalAlpha = opacity;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        
+        if (text) {
+            ctx.fillStyle = (color === C_SO4 || color === C_ZN_ION) ? '#000' : '#fff';
+            ctx.font = '14px Arial bold';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, x, y);
+        }
+        ctx.globalAlpha = 1; // Reset
+    }
+
+    // Hoofd animatie loop
+    function animate() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        showSpectators = toggle.checked;
+
+        // Teken Zink rooster
+        zincLattice.forEach(zn => {
+            if (zn.type === 'Zn_solid') {
+                drawCircle(zn.x, zn.y, 18, C_ZN_SOLID, 'Zn');
+            } else if (zn.type === 'Cu_solid') {
+                drawCircle(zn.x, zn.y, 18, C_CU_SOLID, 'Cu');
+            }
+        });
+
+        // Update en teken bewegende deeltjes
+        particles.forEach(p => {
+            // Logica voor vrije ionen (bouncen tegen muren)
+            if (p.state === 'free') {
+                p.x += p.vx;
+                p.y += p.vy;
+                
+                if (p.x < 220 || p.x > canvas.width - p.radius) p.vx *= -1; // Blijf rechts van staaf
+                if (p.y < p.radius || p.y > canvas.height - p.radius) p.vy *= -1;
+            } 
+            // Logica voor reactie (Koper beweegt naar zink)
+            else if (p.state === 'moving_to_react') {
+                const dx = p.target.x - p.x;
+                const dy = p.target.y - p.y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                if (dist > 2) {
+                    p.x += (dx / dist) * 3;
+                    p.y += (dy / dist) * 3;
+                } else {
+                    triggerElectronTransfer(p, p.targetZn);
+                }
+            }
+
+            // Teken ionen
+            if (p.type === 'SO4_ion') {
+                drawCircle(p.x, p.y, p.radius, p.color, p.label, showSpectators ? 1 : 0.1);
+            } else {
+                drawCircle(p.x, p.y, p.radius, p.color, p.label);
+            }
+        });
+
+        // Teken overvliegende elektronen (indien bezig)
+        if (electrons.length > 0) {
+            electrons.forEach(e => {
+                e.x += e.vx;
+                e.y += e.vy;
+                drawCircle(e.x, e.y, 4, C_ELECTRON, '');
+            });
+        }
+
+        requestAnimationFrame(animate);
+    }
+
+    let electrons = [];
+
+    function triggerRedoxEvent() {
+        if (isReacting) return;
+        
+        // Zoek een vrij koper ion en een actief zink atoom
+        let cuIon = particles.find(p => p.type === 'Cu_ion' && p.state === 'free');
+        let znAtom = zincLattice.find(z => z.type === 'Zn_solid' && z.active);
+
+        if (cuIon && znAtom) {
+            isReacting = true;
+            reactBtn.disabled = true;
+            statusTxt.innerText = "Cu²⁺ ion beweegt naar het zinkoppervlak...";
+            
+            znAtom.active = false; // Claim dit atoom
+            cuIon.state = 'moving_to_react';
+            cuIon.target = { x: znAtom.x + 36, y: znAtom.y }; // Positie net naast atoom
+            cuIon.targetZn = znAtom;
+        } else {
+            statusTxt.innerText = "Oppervlakte is vol, of geen koper meer over!";
+        }
+    }
+
+    function triggerElectronTransfer(cuIon, znAtom) {
+        cuIon.state = 'waiting';
+        statusTxt.innerText = "Elektronenoverdracht! (Oxidatie & Reductie)";
+        
+        // Maak 2 elektronen
+        electrons = [
+            { x: znAtom.x, y: znAtom.y - 10, vx: 2, vy: 0 },
+            { x: znAtom.x, y: znAtom.y + 10, vx: 2, vy: 0 }
+        ];
+
+        // Na 1 seconde: rond de reactie af
+        setTimeout(() => {
+            electrons = [];
+            
+            // Koper wordt vast
+            znAtom.type = 'Cu_solid';
+            
+            // Verwijder het Cu-ion uit de array
+            particles = particles.filter(p => p !== cuIon);
+            
+            // Voeg een nieuw Zn2+ ion toe aan de vloeistof
+            let newZnIon = createIon('Zn_ion', C_ZN_ION, 'Zn²⁺');
+            newZnIon.x = znAtom.x + 40;
+            newZnIon.y = znAtom.y;
+            particles.push(newZnIon);
+
+            statusTxt.innerText = "Zn is geoxideerd tot Zn²⁺. Cu²⁺ is gereduceerd tot vast Cu.";
+            isReacting = false;
+            reactBtn.disabled = false;
+            
+        }, 1000);
+    }
+
+    // Event Listeners
+    reactBtn.addEventListener('click', triggerRedoxEvent);
+    
+    toggle.addEventListener('change', () => {
+        if(toggle.checked) {
+            statusTxt.innerText = "Sulfaat-ionen (SO₄²⁻) zichtbaar. Merk op dat ze niks doen!";
+        } else {
+            statusTxt.innerText = "Sulfaat-ionen verborgen. Focus op de netto ionenvergelijking.";
+        }
+    });
+
+    // Start
+    initZinc();
+    initIons();
+    animate();
+
+</script>
+</body>
+</html>
